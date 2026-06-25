@@ -1,7 +1,7 @@
 {
-  "name": "openai-codex",
+  "name": "codex-local",
   "owner": {
-    "name": "OpenAI"
+    "name": "maxmurr (local fork of OpenAI codex-plugin-cc)"
   },
   "metadata": {
     "description": "Codex plugins to use in Claude Code for delegation and code review.",
