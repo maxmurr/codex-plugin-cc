@@ -344,3 +344,23 @@ export function collectReviewContext(cwd, target, options = {}) {
     ...details
   };
 }
+
+export function collectPlanReviewContext(cwd, planText, options = {}) {
+  const text = typeof planText === "string" ? planText : "";
+  const label = options.label ?? "implementation plan";
+  const byteLength = Buffer.byteLength(text, "utf8");
+  return {
+    cwd,
+    repoRoot: cwd,
+    branch: null,
+    target: { mode: "plan", label },
+    fileCount: 0,
+    diffBytes: 0,
+    inputMode: "plan-text",
+    summary: `Reviewing ${label} (${byteLength} bytes).`,
+    content: text,
+    planText: text,
+    changedFiles: [],
+    collectionGuidance: ""
+  };
+}

@@ -285,6 +285,153 @@ export function renderReviewResult(parsedResult, meta) {
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
+function renderStructuredReview(parsedResult, meta, normalize, formatFinding) {
+  if (!parsedResult.parsed) {
+    const lines = [
+      `# Codex ${meta.reviewLabel}`,
+      "",
+      "Codex did not return valid structured JSON.",
+      "",
+      `- Parse error: ${parsedResult.parseError}`
+    ];
+
+    if (parsedResult.rawOutput) {
+      lines.push("", "Raw final message:", "", "```text", parsedResult.rawOutput, "```");
+    }
+
+    appendReasoningSection(lines, meta.reasoningSummary ?? parsedResult.reasoningSummary);
+
+    return `${lines.join("\n").trimEnd()}\n`;
+  }
+
+  const validationError = validateReviewResultShape(parsedResult.parsed);
+  if (validationError) {
+    const lines = [
+      `# Codex ${meta.reviewLabel}`,
+      "",
+      `Target: ${meta.targetLabel}`,
+      "Codex returned JSON with an unexpected review shape.",
+      "",
+      `- Validation error: ${validationError}`
+    ];
+
+    if (parsedResult.rawOutput) {
+      lines.push("", "Raw final message:", "", "```text", parsedResult.rawOutput, "```");
+    }
+
+    appendReasoningSection(lines, meta.reasoningSummary ?? parsedResult.reasoningSummary);
+
+    return `${lines.join("\n").trimEnd()}\n`;
+  }
+
+  const data = normalize(parsedResult.parsed);
+  const findings = [...data.findings].sort((left, right) => severityRank(left.severity) - severityRank(right.severity));
+  const lines = [
+    `# Codex ${meta.reviewLabel}`,
+    "",
+    `Target: ${meta.targetLabel}`,
+    `Verdict: ${data.verdict}`,
+    "",
+    data.summary,
+    ""
+  ];
+
+  if (findings.length === 0) {
+    lines.push("No material findings.");
+  } else {
+    lines.push("Findings:");
+    for (const finding of findings) {
+      formatFinding(lines, finding);
+    }
+  }
+
+  if (data.next_steps.length > 0) {
+    lines.push("", "Next steps:");
+    for (const step of data.next_steps) {
+      lines.push(`- ${step}`);
+    }
+  }
+
+  appendReasoningSection(lines, meta.reasoningSummary);
+
+  return `${lines.join("\n").trimEnd()}\n`;
+}
+
+function normalizePlanReviewFinding(finding, index) {
+  const source = finding && typeof finding === "object" && !Array.isArray(finding) ? finding : {};
+  const text = (value, fallback) => (typeof value === "string" && value.trim() ? value.trim() : fallback);
+  return {
+    category: text(source.category, "uncategorized"),
+    severity: text(source.severity, "low"),
+    title: text(source.title, `Finding ${index + 1}`),
+    plan_ref: text(source.plan_ref, "unspecified"),
+    body: text(source.body, "No details provided."),
+    confidence: typeof source.confidence === "number" ? source.confidence : null,
+    recommendation: typeof source.recommendation === "string" ? source.recommendation.trim() : ""
+  };
+}
+
+function normalizePlanReviewData(data) {
+  return {
+    verdict: data.verdict.trim(),
+    summary: data.summary.trim(),
+    findings: data.findings.map((finding, index) => normalizePlanReviewFinding(finding, index)),
+    next_steps: data.next_steps
+      .filter((step) => typeof step === "string" && step.trim())
+      .map((step) => step.trim())
+  };
+}
+
+export function renderPlanReviewResult(parsedResult, meta) {
+  return renderStructuredReview(parsedResult, meta, normalizePlanReviewData, (lines, finding) => {
+    const confidenceSuffix = finding.confidence != null ? `, confidence ${finding.confidence}` : "";
+    lines.push(`- [${finding.severity}] ${finding.title} (${finding.category} @ ${finding.plan_ref}${confidenceSuffix})`);
+    lines.push(`  ${finding.body}`);
+    if (finding.recommendation) {
+      lines.push(`  Recommendation: ${finding.recommendation}`);
+    }
+  });
+}
+
+function normalizeCodeVsPlanFinding(finding, index) {
+  const source = finding && typeof finding === "object" && !Array.isArray(finding) ? finding : {};
+  const text = (value, fallback) => (typeof value === "string" && value.trim() ? value.trim() : fallback);
+  return {
+    deviation_type: text(source.deviation_type, "divergent"),
+    severity: text(source.severity, "low"),
+    plan_expectation: text(source.plan_expectation, `Finding ${index + 1}`),
+    code_actual: text(source.code_actual, "No details provided."),
+    location: text(source.location, "unknown"),
+    plan_ref: text(source.plan_ref, "unspecified"),
+    justified: source.justified === true,
+    body: text(source.body, "No details provided."),
+    recommendation: typeof source.recommendation === "string" ? source.recommendation.trim() : ""
+  };
+}
+
+function normalizeCodeVsPlanData(data) {
+  return {
+    verdict: data.verdict.trim(),
+    summary: data.summary.trim(),
+    findings: data.findings.map((finding, index) => normalizeCodeVsPlanFinding(finding, index)),
+    next_steps: data.next_steps
+      .filter((step) => typeof step === "string" && step.trim())
+      .map((step) => step.trim())
+  };
+}
+
+export function renderCodeVsPlanResult(parsedResult, meta) {
+  return renderStructuredReview(parsedResult, meta, normalizeCodeVsPlanData, (lines, finding) => {
+    const justification = finding.justified ? "justified" : "unjustified";
+    lines.push(`- [${finding.severity}/${finding.deviation_type}] ${finding.plan_expectation} → ${finding.code_actual} (${finding.location}, ${justification})`);
+    lines.push(`  ${finding.body}`);
+    lines.push(`  Plan ref: ${finding.plan_ref}`);
+    if (finding.recommendation) {
+      lines.push(`  Recommendation: ${finding.recommendation}`);
+    }
+  });
+}
+
 export function renderNativeReviewResult(result, meta) {
   const stdout = result.stdout.trim();
   const stderr = result.stderr.trim();

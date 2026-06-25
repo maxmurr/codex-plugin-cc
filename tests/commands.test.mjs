@@ -75,8 +75,10 @@ test("continue is not exposed as a user-facing command", () => {
   assert.deepEqual(commandFiles, [
     "adversarial-review.md",
     "cancel.md",
+    "code-vs-plan.md",
     "rescue.md",
     "result.md",
+    "review-plan.md",
     "review.md",
     "setup.md",
     "status.md",
@@ -222,4 +224,44 @@ test("setup command can offer Codex install and still points users to codex logi
   assert.match(readme, /offer to install Codex for you/i);
   assert.match(readme, /\/codex:setup --enable-review-gate/);
   assert.match(readme, /\/codex:setup --disable-review-gate/);
+});
+
+test("review-plan command reviews a plan file, stays review-only, and can materialize the session plan", () => {
+  const source = read("commands/review-plan.md");
+  assert.match(source, /argument-hint:\s*'\[plan-path\]/);
+  assert.match(source, /allowed-tools:.*\bWrite\b/);
+  assert.match(source, /review-only/i);
+  assert.match(source, /return Codex's output verbatim to the user/i);
+  assert.match(source, /Do not fix/i);
+  assert.match(source, /ExitPlanMode/);
+  assert.match(source, /No plan found in this session/);
+  assert.match(source, /Do not use `AskUserQuestion`/);
+  assert.match(source, /```bash/);
+  assert.match(source, /```typescript/);
+  assert.match(source, /codex-companion\.mjs" review-plan/);
+  assert.match(source, /run_in_background:\s*true/);
+  assert.match(source, /Do not call `BashOutput`/);
+});
+
+test("code-vs-plan command reviews deviations, stays review-only, and sizes the diff", () => {
+  const source = read("commands/code-vs-plan.md");
+  assert.match(source, /argument-hint:\s*'--plan <path>/);
+  assert.match(source, /allowed-tools:.*\bWrite\b/);
+  assert.match(source, /allowed-tools:.*AskUserQuestion/);
+  assert.match(source, /review-only/i);
+  assert.match(source, /return Codex's output verbatim to the user/i);
+  assert.match(source, /Do not fix issues/i);
+  assert.match(source, /--plan <path>/);
+  assert.match(source, /ExitPlanMode/);
+  assert.match(source, /No plan found in this session/);
+  assert.match(source, /AskUserQuestion/);
+  assert.match(source, /\(Recommended\)/);
+  assert.match(source, /git status --short --untracked-files=all/);
+  assert.match(source, /git diff --shortstat/);
+  assert.match(source, /Treat untracked files or directories as reviewable work/i);
+  assert.match(source, /```bash/);
+  assert.match(source, /```typescript/);
+  assert.match(source, /codex-companion\.mjs" code-vs-plan/);
+  assert.match(source, /run_in_background:\s*true/);
+  assert.match(source, /Do not call `BashOutput`/);
 });

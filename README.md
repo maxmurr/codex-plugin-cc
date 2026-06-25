@@ -11,6 +11,8 @@ they already have.
 
 - `/codex:review` for a normal read-only Codex review
 - `/codex:adversarial-review` for a steerable challenge review
+- `/codex:review-plan` to adversarially review an implementation plan before you write code
+- `/codex:code-vs-plan` to review your code changes against the plan and surface deviations
 - `/codex:rescue`, `/codex:transfer`, `/codex:status`, `/codex:result`, and `/codex:cancel` to delegate work, hand off sessions, and manage background jobs
 
 ## Requirements
@@ -119,6 +121,51 @@ Examples:
 /codex:adversarial-review
 /codex:adversarial-review --base main challenge whether this was the right caching and retry design
 /codex:adversarial-review --background look for race conditions and question the chosen approach
+```
+
+This command is read-only. It does not fix code.
+
+### `/codex:review-plan`
+
+Runs an **adversarial review of an implementation plan** before any code is written.
+
+The reviewer defaults to skepticism and tries to break confidence in the plan: missing steps, the wrong approach, unhandled cases, risky assumptions, bad sequencing, scope problems, and untestable work.
+
+It reviews a plan file. Either pass a path, or let it pull the plan from the current session:
+
+- With a path: `/codex:review-plan docs/plan.md`
+- With no path: it uses the latest plan from Plan Mode / `ExitPlanMode`, or the latest plan you wrote in the conversation, and tells you which plan file it reviewed.
+
+A plan is small, so it runs in the foreground by default. Pass `--background` to run it as a background job. You can add focus text after the path.
+
+Examples:
+
+```bash
+/codex:review-plan
+/codex:review-plan docs/plan.md
+/codex:review-plan docs/plan.md challenge the rollback and migration strategy
+```
+
+This command is read-only. It does not edit the plan or write code.
+
+### `/codex:code-vs-plan`
+
+Reviews your **code changes against the plan** and reports where the implementation diverges from, omits, exceeds, or only partially delivers what the plan promised — and whether each deviation is justified.
+
+Pass the plan with `--plan <path>`, or let it pull the plan from the current session (same resolution as `/codex:review-plan`). It uses the same code review target selection as `/codex:review`, including `--base <ref>` for branch review, plus `--wait` and `--background`. You can add focus text after the flags.
+
+Use it when you want to:
+
+- confirm an implementation actually followed the agreed plan
+- catch silently dropped steps, unplanned scope creep, or divergent implementations
+- decide whether deviations should be fixed in code or folded back into the plan
+
+Examples:
+
+```bash
+/codex:code-vs-plan --plan docs/plan.md
+/codex:code-vs-plan --plan docs/plan.md --base main
+/codex:code-vs-plan --plan docs/plan.md --background focus on the auth and migration steps
 ```
 
 This command is read-only. It does not fix code.
