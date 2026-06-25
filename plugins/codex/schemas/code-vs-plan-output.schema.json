@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdict",
+    "summary",
+    "findings",
+    "next_steps"
+  ],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "approve",
+        "needs-attention"
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "deviation_type",
+          "severity",
+          "plan_expectation",
+          "code_actual",
+          "location",
+          "plan_ref",
+          "justified",
+          "body",
+          "recommendation"
+        ],
+        "properties": {
+          "deviation_type": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "extra",
+              "divergent",
+              "partial"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "plan_expectation": {
+            "type": "string",
+            "minLength": 1
+          },
+          "code_actual": {
+            "type": "string",
+            "minLength": 1
+          },
+          "location": {
+            "type": "string",
+            "minLength": 1
+          },
+          "plan_ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "justified": {
+            "type": "boolean"
+          },
+          "body": {
+            "type": "string",
+            "minLength": 1
+          },
+          "recommendation": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "next_steps": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}

@@ -23,7 +23,7 @@ import {
   } from "./lib/codex.mjs";
 import { resolveClaudeSessionPath } from "./lib/claude-session-transfer.mjs";
 import { readStdinIfPiped } from "./lib/fs.mjs";
-import { collectReviewContext, ensureGitRepository, resolveReviewTarget } from "./lib/git.mjs";
+import { collectPlanReviewContext, collectReviewContext, ensureGitRepository, resolveReviewTarget } from "./lib/git.mjs";
 import { binaryAvailable, terminateProcessTree } from "./lib/process.mjs";
 import { loadPromptTemplate, interpolateTemplate } from "./lib/prompts.mjs";
 import {
@@ -56,6 +56,8 @@ import { resolveWorkspaceRoot } from "./lib/workspace.mjs";
 import {
   renderNativeReviewResult,
   renderReviewResult,
+  renderPlanReviewResult,
+  renderCodeVsPlanResult,
   renderStoredJobResult,
   renderCancelReport,
   renderJobStatusReport,
@@ -66,6 +68,10 @@ import {
 
 const ROOT_DIR = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const REVIEW_SCHEMA = path.join(ROOT_DIR, "schemas", "review-output.schema.json");
+const PLAN_REVIEW_SCHEMA = path.join(ROOT_DIR, "schemas", "plan-review-output.schema.json");
+const CODE_VS_PLAN_SCHEMA = path.join(ROOT_DIR, "schemas", "code-vs-plan-output.schema.json");
+const PLAN_REVIEW_NAME = "Plan Review";
+const CODE_VS_PLAN_REVIEW_NAME = "Code-vs-Plan Review";
 const DEFAULT_STATUS_WAIT_TIMEOUT_MS = 240000;
 const DEFAULT_STATUS_POLL_INTERVAL_MS = 2000;
 const VALID_REASONING_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh"]);
@@ -79,6 +85,8 @@ function printUsage() {
       "  node scripts/codex-companion.mjs setup [--enable-review-gate|--disable-review-gate] [--json]",
       "  node scripts/codex-companion.mjs review [--wait|--background] [--base <ref>] [--scope <auto|working-tree|branch>]",
       "  node scripts/codex-companion.mjs adversarial-review [--wait|--background] [--base <ref>] [--scope <auto|working-tree|branch>] [focus text]",
+      "  node scripts/codex-companion.mjs review-plan <plan-path> [--wait|--background] [focus text]",
+      "  node scripts/codex-companion.mjs code-vs-plan --plan <plan-path> [--wait|--background] [--base <ref>] [--scope <auto|working-tree|branch>] [focus text]",
       "  node scripts/codex-companion.mjs task [--background] [--write] [--resume-last|--resume|--fresh] [--model <model|spark>] [--effort <none|minimal|low|medium|high|xhigh>] [prompt]",
       "  node scripts/codex-companion.mjs transfer [--source <claude-jsonl>] [--json]",
       "  node scripts/codex-companion.mjs status [job-id] [--all] [--json]",
@@ -249,6 +257,40 @@ function buildAdversarialReviewPrompt(context, focusText) {
   });
 }
 
+function buildPlanReviewPrompt(context, focusText) {
+  const template = loadPromptTemplate(ROOT_DIR, "review-plan");
+  return interpolateTemplate(template, {
+    TARGET_LABEL: context.target.label,
+    USER_FOCUS: focusText || "No extra focus provided.",
+    PLAN_INPUT: context.planText
+  });
+}
+
+function buildCodeVsPlanPrompt(context, focusText) {
+  const template = loadPromptTemplate(ROOT_DIR, "code-vs-plan");
+  return interpolateTemplate(template, {
+    TARGET_LABEL: context.target.label,
+    USER_FOCUS: focusText || "No extra focus provided.",
+    PLAN_INPUT: context.planText,
+    REVIEW_COLLECTION_GUIDANCE: context.collectionGuidance,
+    REVIEW_INPUT: context.content
+  });
+}
+
+function readPlanFile(cwd, planPath) {
+  const resolved = path.resolve(cwd, planPath);
+  let content;
+  try {
+    content = fs.readFileSync(resolved, "utf8");
+  } catch {
+    throw new Error(`Could not read the plan file at ${resolved}.`);
+  }
+  if (!content.trim()) {
+    throw new Error(`The plan file at ${resolved} is empty.`);
+  }
+  return content;
+}
+
 function ensureCodexAvailable(cwd) {
   const availability = getCodexAvailability(cwd);
   if (!availability.available) {
@@ -357,14 +399,20 @@ async function resolveLatestTrackedTaskThread(cwd, options = {}) {
 
 async function executeReviewRun(request) {
   ensureCodexAvailable(request.cwd);
-  ensureGitRepository(request.cwd);
 
+  const focusText = request.focusText?.trim() ?? "";
+  const reviewName = request.reviewName ?? "Review";
+
+  if (reviewName === PLAN_REVIEW_NAME) {
+    return executePlanReviewRun(request, focusText);
+  }
+
+  ensureGitRepository(request.cwd);
   const target = resolveReviewTarget(request.cwd, {
     base: request.base,
     scope: request.scope
   });
-  const focusText = request.focusText?.trim() ?? "";
-  const reviewName = request.reviewName ?? "Review";
+
   if (reviewName === "Review") {
     const reviewTarget = validateNativeReviewRequest(target, focusText);
     const result = await runAppServerReview(request.cwd, {
@@ -404,6 +452,10 @@ async function executeReviewRun(request) {
       jobClass: "review",
       targetLabel: target.label
     };
+  }
+
+  if (reviewName === CODE_VS_PLAN_REVIEW_NAME) {
+    return executeCodeVsPlanRun(request, target, focusText);
   }
 
   const context = collectReviewContext(request.cwd, target);
@@ -457,6 +509,111 @@ async function executeReviewRun(request) {
   };
 }
 
+
+async function executePlanReviewRun(request, focusText) {
+  const reviewName = request.reviewName ?? PLAN_REVIEW_NAME;
+  const context = collectPlanReviewContext(request.cwd, request.planText, { label: request.planLabel });
+  const prompt = buildPlanReviewPrompt(context, focusText);
+  const result = await runAppServerTurn(context.repoRoot, {
+    prompt,
+    model: request.model,
+    sandbox: "read-only",
+    outputSchema: readOutputSchema(PLAN_REVIEW_SCHEMA),
+    onProgress: request.onProgress
+  });
+  const parsed = parseStructuredOutput(result.finalMessage, {
+    status: result.status,
+    failureMessage: result.error?.message ?? result.stderr
+  });
+  const payload = {
+    review: reviewName,
+    target: context.target,
+    threadId: result.threadId,
+    context: {
+      summary: context.summary
+    },
+    codex: {
+      status: result.status,
+      stderr: result.stderr,
+      stdout: result.finalMessage,
+      reasoning: result.reasoningSummary
+    },
+    result: parsed.parsed,
+    rawOutput: parsed.rawOutput,
+    parseError: parsed.parseError,
+    reasoningSummary: result.reasoningSummary
+  };
+
+  return {
+    exitStatus: result.status,
+    threadId: result.threadId,
+    turnId: result.turnId,
+    payload,
+    rendered: renderPlanReviewResult(parsed, {
+      reviewLabel: reviewName,
+      targetLabel: context.target.label,
+      reasoningSummary: result.reasoningSummary
+    }),
+    summary: parsed.parsed?.summary ?? parsed.parseError ?? firstMeaningfulLine(result.finalMessage, `${reviewName} finished.`),
+    jobTitle: `Codex ${reviewName}`,
+    jobClass: "review",
+    targetLabel: context.target.label
+  };
+}
+
+async function executeCodeVsPlanRun(request, target, focusText) {
+  const reviewName = request.reviewName ?? CODE_VS_PLAN_REVIEW_NAME;
+  const context = collectReviewContext(request.cwd, target);
+  context.planText = request.planText;
+  const prompt = buildCodeVsPlanPrompt(context, focusText);
+  const result = await runAppServerTurn(context.repoRoot, {
+    prompt,
+    model: request.model,
+    sandbox: "read-only",
+    outputSchema: readOutputSchema(CODE_VS_PLAN_SCHEMA),
+    onProgress: request.onProgress
+  });
+  const parsed = parseStructuredOutput(result.finalMessage, {
+    status: result.status,
+    failureMessage: result.error?.message ?? result.stderr
+  });
+  const payload = {
+    review: reviewName,
+    target,
+    threadId: result.threadId,
+    context: {
+      repoRoot: context.repoRoot,
+      branch: context.branch,
+      summary: context.summary
+    },
+    codex: {
+      status: result.status,
+      stderr: result.stderr,
+      stdout: result.finalMessage,
+      reasoning: result.reasoningSummary
+    },
+    result: parsed.parsed,
+    rawOutput: parsed.rawOutput,
+    parseError: parsed.parseError,
+    reasoningSummary: result.reasoningSummary
+  };
+
+  return {
+    exitStatus: result.status,
+    threadId: result.threadId,
+    turnId: result.turnId,
+    payload,
+    rendered: renderCodeVsPlanResult(parsed, {
+      reviewLabel: reviewName,
+      targetLabel: context.target.label,
+      reasoningSummary: result.reasoningSummary
+    }),
+    summary: parsed.parsed?.summary ?? parsed.parseError ?? firstMeaningfulLine(result.finalMessage, `${reviewName} finished.`),
+    jobTitle: `Codex ${reviewName}`,
+    jobClass: "review",
+    targetLabel: context.target.label
+  };
+}
 
 async function executeTaskRun(request) {
   const workspaceRoot = resolveWorkspaceRoot(request.cwd);
@@ -759,6 +916,97 @@ async function handleReview(argv) {
   });
 }
 
+async function handleReviewPlan(argv) {
+  const { options, positionals } = parseCommandInput(argv, {
+    valueOptions: ["model", "cwd", "plan"],
+    booleanOptions: ["json", "background", "wait"],
+    aliasMap: {
+      m: "model"
+    }
+  });
+
+  const cwd = resolveCommandCwd(options);
+  const workspaceRoot = resolveCommandWorkspace(options);
+  const planPath = options.plan ?? positionals.shift();
+  if (!planPath) {
+    throw new Error("Provide a plan file path: review-plan <plan-path>.");
+  }
+  const planText = readPlanFile(cwd, planPath);
+  const focusText = positionals.join(" ").trim();
+  const planLabel = `implementation plan (${path.basename(planPath)})`;
+  const target = { mode: "plan", label: planLabel };
+  const metadata = buildReviewJobMetadata(PLAN_REVIEW_NAME, target);
+  const job = createCompanionJob({
+    prefix: "review",
+    kind: metadata.kind,
+    title: metadata.title,
+    workspaceRoot,
+    jobClass: "review",
+    summary: metadata.summary
+  });
+  await runForegroundCommand(
+    job,
+    (progress) =>
+      executeReviewRun({
+        cwd,
+        model: options.model,
+        focusText,
+        reviewName: PLAN_REVIEW_NAME,
+        planText,
+        planLabel,
+        onProgress: progress
+      }),
+    { json: options.json }
+  );
+}
+
+async function handleCodeVsPlan(argv) {
+  const { options, positionals } = parseCommandInput(argv, {
+    valueOptions: ["base", "scope", "model", "cwd", "plan"],
+    booleanOptions: ["json", "background", "wait"],
+    aliasMap: {
+      m: "model"
+    }
+  });
+
+  const cwd = resolveCommandCwd(options);
+  const workspaceRoot = resolveCommandWorkspace(options);
+  const planPath = options.plan ?? positionals[0];
+  if (!planPath) {
+    throw new Error("Provide the plan with --plan <plan-path>.");
+  }
+  const focusText = (options.plan ? positionals : positionals.slice(1)).join(" ").trim();
+  const planText = readPlanFile(cwd, planPath);
+  const target = resolveReviewTarget(cwd, {
+    base: options.base,
+    scope: options.scope
+  });
+  const metadata = buildReviewJobMetadata(CODE_VS_PLAN_REVIEW_NAME, target);
+  const job = createCompanionJob({
+    prefix: "review",
+    kind: metadata.kind,
+    title: metadata.title,
+    workspaceRoot,
+    jobClass: "review",
+    summary: metadata.summary
+  });
+  await runForegroundCommand(
+    job,
+    (progress) =>
+      executeReviewRun({
+        cwd,
+        base: options.base,
+        scope: options.scope,
+        model: options.model,
+        focusText,
+        reviewName: CODE_VS_PLAN_REVIEW_NAME,
+        planText,
+        onProgress: progress
+      }),
+    { json: options.json }
+  );
+}
+
 async function handleTask(argv) {
   const { options, positionals } = parseCommandInput(argv, {
     valueOptions: ["model", "effort", "cwd", "prompt-file"],
@@ -1039,6 +1287,12 @@ async function main() {
       await handleReviewCommand(argv, {
         reviewName: "Adversarial Review"
       });
+      break;
+    case "review-plan":
+      await handleReviewPlan(argv);
+      break;
+    case "code-vs-plan":
+      await handleCodeVsPlan(argv);
       break;
     case "task":
       await handleTask(argv);
